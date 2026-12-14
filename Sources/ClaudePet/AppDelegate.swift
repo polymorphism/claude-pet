@@ -1,7 +1,8 @@
 import AppKit
+import ServiceManagement
 import UniformTypeIdentifiers
 
-final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSMenuDelegate {
     private let defaults = UserDefaults.standard
     /// 吹き出しをクリックして広げている間は、幅も高さも画面に収まる範囲で大きくする。
     private var panelWidth: CGFloat { expanded ? 520 : 300 }
@@ -20,6 +21,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
     private var panel: PetPanel!
     private var petView: PetView!
     private var bubble: BubbleView!
+    /// メニューバーのアイコン（設定で消せる）。
+    private var statusItem: NSStatusItem?
 
     private var skins: [PetSkin] = []
     private var seen: [String: SessionRecord] = [:]
@@ -71,6 +74,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
         let value = defaults.string(forKey: key)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         return value.isEmpty ? fallback : value
     }
+    private var menuBarOn: Bool { defaults.object(forKey: "menuBar") as? Bool ?? true }
+    /// Pet を隠せるのは、メニューバーのアイコンがあるときだけ（どちらも無いと操作できなくなる）。
+    private var petHidden: Bool { menuBarOn && defaults.bool(forKey: "petHidden") }
     private var chatModel: String { defaults.string(forKey: "chatModel") ?? "haiku" }
     private var petSize: NSSize {
         NSSize(width: petView.skin.cellSize.width * scale, height: petView.skin.cellSize.height * scale)
@@ -126,7 +132,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
         panel.contentView = content
 
         relayout(anchor: restoredAnchor())
-        panel.orderFrontRegardless()
+        applyVisibility()
 
         let timer = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in self?.poll() }
         RunLoop.main.add(timer, forMode: .common)
@@ -174,6 +180,48 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
         editItem.submenu = edit
         main.addItem(editItem)
         NSApp.mainMenu = main
+    }
+
+    // MARK: メニューバーと Pet の表示
+
+    private func applyVisibility() {
+        if menuBarOn {
+            if statusItem == nil {
+                let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+                let menu = NSMenu()
+                menu.delegate = self
+                item.menu = menu
+                statusItem = item
+            }
+        } else if let item = statusItem {
+            NSStatusBar.system.removeStatusItem(item)
+            statusItem = nil
+        }
+        if petHidden { panel.orderOut(nil) } else { panel.orderFrontRegardless() }
+        updateStatusItem()
+    }
+
+    /// メニューバーのアイコン。色で状態、数字で動いているタスクの数を表す。
+    private func updateStatusItem() {
+        guard let button = statusItem?.button else { return }
+        let waiting = aggregate == .waiting
+        let name = waiting ? "pawprint.circle.fill" : "pawprint.fill"
+        if button.image?.accessibilityDescription != name {
+            let image = NSImage(systemSymbolName: name, accessibilityDescription: name)
+            image?.isTemplate = true
+            button.image = image
+            button.imagePosition = .imageLeading
+        }
+        button.contentTintColor = waiting ? .systemOrange : (activeSessions > 0 ? .systemBlue : nil)
+        let title = activeSessions > 0 ? " \(activeSessions)" : ""
+        if button.title != title { button.title = title }
+        button.toolTip = "ClaudePet"
+    }
+
+    /// メニューバーのアイコンを押したとき、その場で中身を作り直す。
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        menu.removeAllItems()
+        populate(menu)
     }
 
     private func loadSkins() {
@@ -556,6 +604,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
             }
         }
         petView.anim = anim
+        updateStatusItem()
     }
 
     // MARK: ミニチャット
@@ -630,6 +679,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
 
     private func showMenu(_ event: NSEvent) {
         let menu = NSMenu()
+        populate(menu)
+        NSMenu.popUpContextMenu(menu, with: event, for: petView)
+    }
+
+    /// 右クリックとメニューバーで共通のメニュー。
+    private func populate(_ menu: NSMenu) {
         let status: String
         switch aggregate {
         case .waiting: status = "入力待ち"
@@ -641,6 +696,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
         let header = NSMenuItem(title: "Claude: \(status)（動作中 \(activeSessions) 件）", action: nil, keyEquivalent: "")
         header.isEnabled = false
         menu.addItem(header)
+        // 動いているタスクを 1 行ずつ（メニューバーから一目で分かるように）。
+        for line in statusText().split(separator: "\n") where line.hasPrefix("▲ ") || line.hasPrefix("● ") {
+            let entry = NSMenuItem(title: String(line), action: nil, keyEquivalent: "")
+            entry.isEnabled = false
+            menu.addItem(entry)
+        }
         menu.addItem(.separator())
 
         menu.addItem(item(chatOpen ? "ミニチャットを閉じる" : "ミニチャットを開く", #selector(menuToggleChat)))
@@ -698,9 +759,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
         sound.state = soundOn ? .on : .off
         menu.addItem(sound)
         menu.addItem(.separator())
-        menu.addItem(withTitle: "終了", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "")
 
-        NSMenu.popUpContextMenu(menu, with: event, for: petView)
+        let showPet = item("Pet を表示", #selector(togglePet))
+        showPet.state = petHidden ? .off : .on
+        menu.addItem(showPet)
+        let menuBar = item("メニューバーに表示", #selector(toggleMenuBar))
+        menuBar.state = menuBarOn ? .on : .off
+        menu.addItem(menuBar)
+        let login = item("ログイン時に起動", #selector(toggleLoginItem))
+        login.state = LoginItem.isEnabled ? .on : .off
+        menu.addItem(login)
+
+        menu.addItem(.separator())
+        menu.addItem(withTitle: "終了", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "")
+    }
+
+    @objc private func togglePet() {
+        guard menuBarOn else { return }
+        defaults.set(!defaults.bool(forKey: "petHidden"), forKey: "petHidden")
+        applyVisibility()
+    }
+
+    @objc private func toggleMenuBar() {
+        defaults.set(!menuBarOn, forKey: "menuBar")
+        applyVisibility()
+    }
+
+    @objc private func toggleLoginItem() {
+        if let failure = LoginItem.set(!LoginItem.isEnabled) {
+            alert("ログイン時の起動を変更できませんでした", failure)
+        } else if !LoginItem.isEnabled, SMAppService.mainApp.status == .requiresApproval {
+            alert("承認が必要です", "システム設定 > 一般 > ログイン項目 で ClaudePet を許可してください。")
+        }
     }
 
     private func item(_ title: String, _ action: Selector, _ represented: Any? = nil) -> NSMenuItem {

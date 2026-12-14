@@ -34,6 +34,7 @@ pkill -x ClaudePet; rm -rf ~/Applications/ClaudePet.app && cp -R build/ClaudePet
 | [AppDelegate.swift](Sources/ClaudePet/AppDelegate.swift) | 0.5 秒ごとの監視、状態の重ね合わせ、吹き出し、メニュー、設定 |
 | [Views.swift](Sources/ClaudePet/Views.swift) | 浮遊パネル、Pet の描画とコマ送り、吹き出し |
 | [Pet.swift](Sources/ClaudePet/Pet.swift) | スプライトシートの読み込みと、内蔵 Pet の描画 |
+| [LoginItem.swift](Sources/ClaudePet/LoginItem.swift) | ログイン時の自動起動（ログイン項目への登録） |
 | [Chat.swift](Sources/ClaudePet/Chat.swift) | ミニチャット（`claude -p` の起動） |
 
 データの流れ: hook → `~/.claude-pet/sessions/<session>.json` → `AppDelegate.poll()` → 動き・吹き出し。
